@@ -174,6 +174,17 @@ public interface ServerPluginConfig extends PluginConfig {
    */
   boolean failFastOnMovedTips();
 
+  /**
+   * @return how long a revision of a ref tip which a fetch of all refs did not find in the remote repository fails collecting changes up to a state at once,
+   * rather than after fetching all refs again, see {@link #failFastOnMovedTips()}; 0 or less disables it
+   */
+  long getMissingTipsCacheTtlMillis();
+
+  /**
+   * @return how many revisions which a fetch of all refs did not find are remembered at most, see {@link #getMissingTipsCacheTtlMillis()}
+   */
+  int getMissingTipsCacheSize();
+
   long repositoryWriteLockTimeout();
 
   boolean refreshObjectDatabaseAfterFetch();

@@ -38,6 +38,8 @@
   <bean class="jetbrains.buildServer.buildTriggers.vcs.git.GitResetCacheHandler"/>
   <bean class="jetbrains.buildServer.buildTriggers.vcs.git.CheckoutRulesCommitCache"/>
   <bean class="jetbrains.buildServer.buildTriggers.vcs.git.ResetCheckoutRulesCommitCacheHandler"/>
+  <bean class="jetbrains.buildServer.buildTriggers.vcs.git.MissingTipsCache"/>
+  <bean class="jetbrains.buildServer.buildTriggers.vcs.git.ResetMissingTipsCacheHandler"/>
   <bean class="jetbrains.buildServer.buildTriggers.vcs.git.GitTrustStoreProviderImpl"/>
   <bean class="jetbrains.buildServer.buildTriggers.vcs.git.GitCustomizeVcsRootExtension"/>
   <bean class="jetbrains.buildServer.buildTriggers.vcs.git.FetchSettingsFactoryImpl"/>

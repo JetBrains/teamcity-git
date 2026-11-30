@@ -84,10 +84,11 @@ public class GitVcsSupport extends ServerVcsSupport
                        @NotNull ParameterFactory parameterFactory,
                        @NotNull ChangesCollectorCache changesCollectorCache,
                        @NotNull CheckoutRulesCommitCache checkoutRulesCommitCache,
-                       @NotNull ResetCheckoutRulesCommitCacheHandler resetCheckoutRulesCommitCacheHandler) {
+                       @NotNull ResetCheckoutRulesCommitCacheHandler resetCheckoutRulesCommitCacheHandler,
+                       @NotNull ResetMissingTipsCacheHandler resetMissingTipsCacheHandler) {
     this(gitRepoOperations, config, resetCacheManager, transportFactory, repositoryManager, mapFullPath, commitLoader, sshKeyManager, progressProvider,
          resetCacheHandler, resetRevisionsCacheHandler, new GitTrustStoreProviderStatic(null), tokenRefresher, customTestConnection,
-         sslTrustStoreProvider, parameterFactory, changesCollectorCache, checkoutRulesCommitCache, resetCheckoutRulesCommitCacheHandler);
+         sslTrustStoreProvider, parameterFactory, changesCollectorCache, checkoutRulesCommitCache, resetCheckoutRulesCommitCacheHandler, resetMissingTipsCacheHandler);
   }
 
   public GitVcsSupport(@NotNull GitRepoOperations gitRepoOperations,
@@ -108,7 +109,8 @@ public class GitVcsSupport extends ServerVcsSupport
                        @NotNull ParameterFactory parameterFactory,
                        @NotNull ChangesCollectorCache changesCollectorCache,
                        @NotNull CheckoutRulesCommitCache checkoutRulesCommitCache,
-                       @NotNull ResetCheckoutRulesCommitCacheHandler resetCheckoutRulesCommitCacheHandler) {
+                       @NotNull ResetCheckoutRulesCommitCacheHandler resetCheckoutRulesCommitCacheHandler,
+                       @NotNull ResetMissingTipsCacheHandler resetMissingTipsCacheHandler) {
     myGitRepoOperations = gitRepoOperations;
     myConfig = config;
     myTransportFactory = transportFactory;
@@ -121,6 +123,7 @@ public class GitVcsSupport extends ServerVcsSupport
     resetCacheManager.registerHandler(resetCacheHandler);
     resetCacheManager.registerHandler(resetRevisionsCacheHandler);
     resetCacheManager.registerHandler(resetCheckoutRulesCommitCacheHandler);
+    resetCacheManager.registerHandler(resetMissingTipsCacheHandler);
     myGitTrustStoreProvider = gitTrustStoreProvider;
     myTestConnection = customTestConnection == null ? this : customTestConnection;
     myTokenRefresher = tokenRefresher;

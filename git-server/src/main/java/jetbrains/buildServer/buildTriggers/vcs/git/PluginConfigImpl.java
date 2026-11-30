@@ -2,6 +2,7 @@
 
 package jetbrains.buildServer.buildTriggers.vcs.git;
 
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
 import com.googlecode.javaewah.EWAHCompressedBitmap;
 import com.intellij.openapi.diagnostic.Logger;
@@ -104,6 +105,10 @@ public class PluginConfigImpl implements ServerPluginConfig {
   public static final float FETCH_PROCESS_MAX_MEMORY_MULT_FACTOR_DEFAULT = 1.4f;
   public static final String FETCH_REMOTE_BRANCHES_FACTOR = "teamcity.server.git.fetchRemoteBranchesFactor";
   public static final String FAIL_FAST_ON_MOVED_TIPS = "teamcity.git.fetch.failFastOnMovedTips";
+  public static final String MISSING_TIPS_CACHE_TTL = "teamcity.git.fetch.missingTipsCacheTtl";
+  private static final long MISSING_TIPS_CACHE_TTL_DEFAULT_MILLIS = TimeUnit.MINUTES.toMillis(5);
+  public static final String MISSING_TIPS_CACHE_SIZE = "teamcity.git.fetch.missingTipsCacheSize";
+  private static final int MISSING_TIPS_CACHE_SIZE_DEFAULT = 10_000;
   public static final String FETCH_REMOTE_BRANCHES_THRESHOLD = "teamcity.server.git.fetchRemoteBranchesThreshold";
   public static final int FETCH_REMOTE_BRANCHES_THRESHOLD_DEFAULT = 200;
   public static final String REF_TIP_REACHABILITY_CHECK_MAX_COMMITS = "teamcity.server.git.refTipReachabilityCheckMaxCommits";
@@ -298,6 +303,7 @@ public class PluginConfigImpl implements ServerPluginConfig {
     classes.add(EWAHCompressedBitmap.class);
     classes.add(LfsBlobLoader.class);
     classes.add(Counter.class);
+    classes.add(Caffeine.class); // MissingTipsCache of the CommitLoaderImpl the patch process creates
     return ClasspathUtil.composeClasspath(classes.toArray(new Class[classes.size()]), null, null);
   }
 
@@ -721,6 +727,16 @@ public class PluginConfigImpl implements ServerPluginConfig {
   @Override
   public boolean fetchAllRefsEnabled() {
     return TeamCityProperties.getBooleanOrTrue("teamcity.git.fetch.all.refs.enabled");
+  }
+
+  @Override
+  public long getMissingTipsCacheTtlMillis() {
+    return TeamCityProperties.getIntervalMilliseconds(MISSING_TIPS_CACHE_TTL, MISSING_TIPS_CACHE_TTL_DEFAULT_MILLIS);
+  }
+
+  @Override
+  public int getMissingTipsCacheSize() {
+    return TeamCityProperties.getInteger(MISSING_TIPS_CACHE_SIZE, MISSING_TIPS_CACHE_SIZE_DEFAULT);
   }
 
   /**

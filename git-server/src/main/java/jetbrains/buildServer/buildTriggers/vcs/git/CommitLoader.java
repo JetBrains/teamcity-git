@@ -48,8 +48,12 @@ public interface CommitLoader {
    * not longer than the specified time rather than {@link ServerPluginConfig#repositoryWriteLockTimeout()}
    * @param writeLockTimeoutMillis how long to wait for the write lock, 0 or less means waiting as long as it takes
    * @param failFastOnMovedTips whether to fail with the recoverable error at once, rather than after fetching all refs, when the refs of the tips missing after
-   *                            the selective fetch point to other commits in the remote repository, see {@link ServerPluginConfig#failFastOnMovedTips()};
+   *                            the selective fetch point to other commits in the remote repository, see {@link ServerPluginConfig#failFastOnMovedTips()},
+   *                            or a fetch of all refs into the same clone did not find them recently, see {@link ServerPluginConfig#getMissingTipsCacheTtlMillis()};
    *                            only for a caller which takes a new state after the error
+   * @throws VcsException if unable to find any of the tip revisions after fetching twice or, when failing fast on moved tips, after the selective fetch alone
+   *                      if fetching all refs would not find the missing tips either: their refs point to other commits, or a fetch of all refs into the same clone
+   *                      did not find them recently
    * @throws jetbrains.buildServer.vcs.VcsOperationRejectedException if the write lock is not acquired in time
    */
   void loadCommits(@NotNull OperationContext context,

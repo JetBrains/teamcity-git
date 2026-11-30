@@ -213,7 +213,8 @@ public class GitSupportBuilder {
       }
     }
 
-    myCommitLoader = new CommitLoaderImpl(myRepositoryManager, myGitRepoOperations, myMapFullPath, myPluginConfig, new FetchSettingsFactoryImpl());
+    MissingTipsCache missingTipsCache = new MissingTipsCache(myPluginConfig);
+    myCommitLoader = new CommitLoaderImpl(myRepositoryManager, myGitRepoOperations, myMapFullPath, myPluginConfig, new FetchSettingsFactoryImpl(), missingTipsCache);
     GitResetCacheHandler resetCacheHandler = new GitResetCacheHandler(myRepositoryManager, new GcErrors());
     ResetRevisionsCacheHandler resetRevisionsCacheHandler = new ResetRevisionsCacheHandler(revisionsCache);
     CheckoutRulesCommitCache checkoutRulesCommitCache = new CheckoutRulesCommitCache();
@@ -249,7 +250,8 @@ public class GitSupportBuilder {
       public KeyStore getTrustStore() {
         return null;
       }
-    }, getParametersFactory(serverResponsibility, settingsPersister), new ChangesCollectorCache(), checkoutRulesCommitCache, resetCheckoutRulesCommitCacheHandler);
+    }, getParametersFactory(serverResponsibility, settingsPersister), new ChangesCollectorCache(), checkoutRulesCommitCache, resetCheckoutRulesCommitCacheHandler,
+                                          new ResetMissingTipsCacheHandler(missingTipsCache));
     git.addExtensions(myExtensions);
     git.setExtensionHolder(myExtensionHolder);
     return git;

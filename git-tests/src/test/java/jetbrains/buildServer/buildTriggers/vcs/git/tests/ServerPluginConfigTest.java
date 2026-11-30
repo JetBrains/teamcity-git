@@ -2,10 +2,14 @@
 
 package jetbrains.buildServer.buildTriggers.vcs.git.tests;
 
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.intellij.openapi.util.SystemInfo;
 import com.jcraft.jsch.Proxy;
 import com.jcraft.jsch.ProxyHTTP;
+import java.io.File;
+import java.util.List;
 import jetbrains.buildServer.TempFiles;
+import jetbrains.buildServer.agent.ClasspathUtil;
 import jetbrains.buildServer.buildTriggers.vcs.git.Constants;
 import jetbrains.buildServer.buildTriggers.vcs.git.PluginConfig;
 import jetbrains.buildServer.buildTriggers.vcs.git.PluginConfigImpl;
@@ -19,15 +23,11 @@ import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
-import java.io.File;
-import java.util.List;
-import java.util.Properties;
-
 import static java.util.Arrays.asList;
+import static org.assertj.core.api.BDDAssertions.then;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
-import static org.assertj.core.api.BDDAssertions.then;
 import static org.testng.AssertJUnit.*;
 
 /**
@@ -75,6 +75,14 @@ public class ServerPluginConfigTest extends BaseSimpleGitTestCase {
 
     setInternalProperty(PluginConfigImpl.FAIL_FAST_ON_MOVED_TIPS, "false");
     then(config.failFastOnMovedTips()).isFalse();
+  }
+
+
+  public void patch_process_classpath_has_the_libraries_of_the_classes_it_creates() {
+    List<String> patchClasspath = asList(new PluginConfigImpl(myServerPaths).getPatchClasspath().split(File.pathSeparator));
+
+    // the patch process creates a CommitLoaderImpl, whose MissingTipsCache needs Caffeine
+    then(patchClasspath).contains(ClasspathUtil.composeClasspath(new Class[]{Caffeine.class}, null, null));
   }
 
 

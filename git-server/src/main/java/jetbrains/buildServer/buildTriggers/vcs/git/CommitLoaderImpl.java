@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import jetbrains.buildServer.util.CollectionsUtil;
 import jetbrains.buildServer.util.ExceptionUtil;
 import jetbrains.buildServer.util.StringUtil;
 import jetbrains.buildServer.vcs.RevisionNotFoundException;
@@ -41,17 +42,20 @@ public class CommitLoaderImpl implements CommitLoader {
   private final GitMapFullPath myMapFullPath;
   private final ServerPluginConfig myPluginConfig;
   private final FetchSettingsFactory myFetchSettingsFactory;
+  private final MissingTipsCache myMissingTips;
 
   public CommitLoaderImpl(@NotNull RepositoryManager repositoryManager,
                           @NotNull GitRepoOperations gitRepoOperations,
                           @NotNull GitMapFullPath mapFullPath,
                           @NotNull ServerPluginConfig pluginConfig,
-                          @NotNull FetchSettingsFactory fetchSettingsFactory) {
+                          @NotNull FetchSettingsFactory fetchSettingsFactory,
+                          @NotNull MissingTipsCache missingTips) {
     myRepositoryManager = repositoryManager;
     myGitRepoOperations = gitRepoOperations;
     myMapFullPath = mapFullPath;
     myPluginConfig = pluginConfig;
     myFetchSettingsFactory = fetchSettingsFactory;
+    myMissingTips = missingTips;
     myMapFullPath.setCommitLoader(this);
   }
 
@@ -293,22 +297,63 @@ public class CommitLoaderImpl implements CommitLoader {
   }
 
   /**
-   * @return true if some tips are missing and the ref of each of them points to another commit in the remote repository. A missing tag, a ref gone from
-   * the remote repository or a ref still pointing to the missing commit, e.g. when the selective fetch could not update the local ref, are left to the fetch of all refs.
+   * @return true if the ref of the missing tip points to another commit in the remote repository. A missing tag, a ref gone from the remote repository
+   * or a ref still pointing to the missing commit, e.g. when the selective fetch could not update the local ref, are not moved: fetching all refs can find them.
    */
-  @VisibleForTesting
-  static boolean areAllMissingTipsMoved(@NotNull Collection<RefCommit> missingRevisions, @NotNull Map<String, Ref> remoteRefs) {
+  private static boolean isMovedTip(@NotNull RefCommit tip, @NotNull Map<String, Ref> remoteRefs) {
+    String ref = GitUtils.expandRef(tip.getRef());
+    if (GitServerUtil.isTag(ref)) return false;
+    Ref remoteRef = remoteRefs.get(ref);
+    ObjectId remoteRevision = remoteRef == null ? null : remoteRef.getObjectId();
+    return remoteRevision != null && !remoteRevision.name().equals(GitUtils.versionRevision(tip.getCommit()));
+  }
+
+  /**
+   * @return true if the ref of the missing tip, a tag included, points to it in the remote repository: the commit is there now, whatever an earlier fetch of all refs
+   * did not find. The commit of the ref is the one a state has for it, see {@link GitServerUtil#getRevision(Ref)}: a tag is compared by the commit it is peeled to
+   */
+  private static boolean isInItsRemoteRef(@NotNull RefCommit tip, @NotNull Map<String, Ref> remoteRefs) {
+    Ref remoteRef = remoteRefs.get(GitUtils.expandRef(tip.getRef()));
+    if (remoteRef == null || remoteRef.getObjectId() == null) return false;
+    return GitServerUtil.getRevision(remoteRef).equals(GitUtils.versionRevision(tip.getCommit()));
+  }
+
+  /**
+   * @param remoteRefs the refs of the remote repository to tell the moved tips by, see {@link #isMovedTip}
+   * @param fetchTags whether the fetch of all refs would fetch the tags
+   * @return true if some ref tips are missing after the selective fetch and fetching all refs would find none of them in the refs of the state: either a recent fetch
+   * of all refs into the clone did not find the revision, see {@link MissingTipsCache}, or the ref of the tip points to another commit. A tip whose ref points to it,
+   * see {@link #isInItsRemoteRef}, is left to the fetch of all refs even if remembered, e.g. after its deleted branch was pushed again
+   */
+  private boolean isFetchOfAllRefsUseless(@NotNull File repositoryDir,
+                                          @NotNull Collection<RefCommit> missingRevisions,
+                                          @NotNull Map<String, Ref> remoteRefs,
+                                          boolean fetchTags) {
     boolean tipMissing = false;
     for (RefCommit r : missingRevisions) {
       if (!r.isRefTip()) continue;
       tipMissing = true;
-      String ref = GitUtils.expandRef(r.getRef());
-      if (GitServerUtil.isTag(ref)) return false;
-      Ref remoteRef = remoteRefs.get(ref);
-      ObjectId remoteRevision = remoteRef == null ? null : remoteRef.getObjectId();
-      if (remoteRevision == null || remoteRevision.name().equals(GitUtils.versionRevision(r.getCommit()))) return false;
+      if (isInItsRemoteRef(r, remoteRefs)) return false;
+      if (myMissingTips.isMissing(repositoryDir, GitUtils.versionRevision(r.getCommit()), fetchTags)) continue;
+      if (isMovedTip(r, remoteRefs)) continue;
+      return false;
     }
     return tipMissing;
+  }
+
+  /**
+   * Remembers the revisions of the ref tips which the fetch of all refs did not find, see {@link MissingTipsCache}
+   * @param missingRevisions the revisions missing after the fetch of all refs
+   */
+  private void rememberMissingTips(@NotNull File repositoryDir, @NotNull Collection<RefCommit> missingRevisions, boolean tagsFetched) {
+    for (RefCommit r : missingRevisions) {
+      if (r.isRefTip()) myMissingTips.rememberMissing(repositoryDir, GitUtils.versionRevision(r.getCommit()), tagsFetched);
+    }
+  }
+
+  @NotNull
+  private static String describeMissingTips(@NotNull Collection<RefCommit> missingRevisions) {
+    return CollectionsUtil.asString(missingRevisions.stream().filter(RefCommit::isRefTip).map(r -> r.getRef() + ": " + r.getCommit()).collect(Collectors.toList()), 10);
   }
 
   private static @NotNull Map<String, Ref> loadCurrentRefTips(@NotNull Repository db, @NotNull Collection<RefCommit> revisions) {
@@ -383,21 +428,27 @@ public class CommitLoaderImpl implements CommitLoader {
       refsToFetch = findRefsToFetch(context, db, refsToFetch, fromRevisions, false, false);
       if (refsToFetch.isEmpty()) return;
 
-      // the selective fetch brought the current tips of the refs: a tip still missing whose ref points to another commit is no longer in its ref, e.g. after a force push,
-      // so the state is out of date, and the caller takes a new one when it repeats the operation after the recoverable error rather than fetching all refs;
-      // when the error is not recoverable, nothing repeats the operation, and fetching all refs can still find the revision through another ref
-      if (failFastOnMovedTips &&
-          context.getPluginConfig().treatMissingBranchTipAsRecoverableError() &&
-          context.getPluginConfig().failFastOnMovedTips() &&
-          areAllMissingTipsMoved(refsToFetch, remoteRefsSupplier.get())) {
-        findRefsToFetch(context, db, refsToFetch, fromRevisions, false, true); // throws the recoverable error for the missing tips
-      }
-
       final boolean fetchAllRefsDisabled = !context.getPluginConfig().fetchAllRefsEnabled();
       if (fetchAllRefsDisabled && refsToFetch.stream().noneMatch(RefCommit::isRefTip)) return;
+      final boolean fetchTags = includeTags || !fetchAllRefsDisabled;
 
-      settings = myFetchSettingsFactory.getFetchSettings(context, includeTags || !fetchAllRefsDisabled);
+      // the selective fetch brought the current tips of the refs: a tip still missing whose ref points to another commit is no longer in its ref, e.g. after a force push,
+      // so the state is out of date, and the caller takes a new one when it repeats the operation after the recoverable error rather than fetching all refs;
+      // when the error is not recoverable, nothing repeats the operation, and fetching all refs can still find the revision through another ref.
+      // The same holds for a tip which a recent fetch of all refs did not find, e.g. of a deleted ref: the ref it was pushed to since is not in the state either
+      final boolean movedTipsFailFast = failFastOnMovedTips &&
+                                        context.getPluginConfig().treatMissingBranchTipAsRecoverableError() &&
+                                        context.getPluginConfig().failFastOnMovedTips();
+      if (movedTipsFailFast && isFetchOfAllRefsUseless(repositoryDir, refsToFetch, remoteRefsSupplier.get(), fetchTags)) {
+        LOG.info("Not fetching all refs, the state is out of date and is to be taken anew: the missing revisions of the ref tips " + describeMissingTips(refsToFetch) +
+                 " are no longer in their refs or a recent fetch of all refs did not find them, for " + context.getGitRoot().debugInfo());
+        findRefsToFetch(context, db, refsToFetch, fromRevisions, false, true); // throws the error for the missing tips
+      }
+
+      settings = myFetchSettingsFactory.getFetchSettings(context, fetchTags);
       doFetch(db, fetchURI, settings);
+      refsToFetch = findRefsToFetch(context, db, refsToFetch, fromRevisions, false, false);
+      rememberMissingTips(repositoryDir, refsToFetch, fetchTags);
       findRefsToFetch(context, db, refsToFetch, fromRevisions, false, true);
     } catch (Throwable t) {
       if (t instanceof VcsException) throw t;

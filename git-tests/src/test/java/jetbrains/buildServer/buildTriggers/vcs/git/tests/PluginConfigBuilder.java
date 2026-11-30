@@ -437,6 +437,16 @@ public class PluginConfigBuilder {
       }
 
       @Override
+      public long getMissingTipsCacheTtlMillis() {
+        return myDelegate.getMissingTipsCacheTtlMillis();
+      }
+
+      @Override
+      public int getMissingTipsCacheSize() {
+        return myDelegate.getMissingTipsCacheSize();
+      }
+
+      @Override
       public long repositoryWriteLockTimeout() {
         return myRepositoryWriteLockTimeoutSeconds;
       }

@@ -1271,6 +1271,223 @@ public class CollectChangesTest extends BaseRemoteRepositoryTest {
     }
   }
 
+  public void tip_of_deleted_branch_missed_by_fetch_of_all_refs_is_not_fetched_again_for_any_root_of_the_clone() throws Exception {
+    myConfig.setFetchAllRefsEnabled(true);
+    DeletedBranch branch = deletedBranch();
+
+    Throwable firstError = catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                                          .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    then(firstError).isInstanceOf(VcsException.class).hasMessageContaining("Revisions missing in the local repository");
+    then(branch.fetches.getFetchCount()).as("the fetch of all refs, the deleted branch has nothing to fetch selectively").isEqualTo(1);
+
+    Throwable secondError = catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                                           .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    then(secondError).isInstanceOf(VcsException.class).hasMessageContaining("Revisions missing in the local repository");
+    then(((VcsException)secondError).isRecoverable()).isTrue();
+    then(branch.fetches.getFetchCount()).as("no fetch of all refs again").isEqualTo(1);
+
+    // another VCS root of the same repository shares the clone
+    VcsRoot anotherRoot = vcsRoot().withFetchUrl(branch.repoDir).withBranch("refs/heads/feature-of-another-root").build();
+    Throwable anotherRootError = catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                                                .collectChangesExtended(anotherRoot, branch.fromState(), anotherRoot, branch.toState(), CheckoutRules.DEFAULT));
+    then(anotherRootError).isInstanceOf(VcsException.class).hasMessageContaining("Revisions missing in the local repository");
+    then(branch.fetches.getFetchCount()).as("no fetch of all refs for another VCS root of the clone either").isEqualTo(1);
+  }
+
+  public void tip_missed_by_fetch_of_all_refs_is_fetched_again_for_a_caller_which_does_not_fail_fast() throws Exception {
+    myConfig.setFetchAllRefsEnabled(true);
+    DeletedBranch branch = deletedBranch();
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                   .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    then(branch.fetches.getFetchCount()).isEqualTo(1);
+
+    // the commit can be pushed to a ref outside of the state meanwhile, and nothing repeats an operation which cannot take a new state
+    Throwable fixedStateError = catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                                               .collectChanges(branch.root, branch.fromState(), branch.toState(), CheckoutRules.DEFAULT));
+    then(fixedStateError).isInstanceOf(VcsException.class).hasMessageContaining("Revisions missing in the local repository");
+    then(branch.fetches.getFetchCount()).as("the fetch of all refs for a caller passing a fixed state").isEqualTo(2);
+
+    setInternalProperty("teamcity.git.treatMissingCommitAsRecoverableError", "false");
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                   .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    then(branch.fetches.getFetchCount()).as("the fetch of all refs when the error is not recoverable").isEqualTo(3);
+
+    setInternalProperty("teamcity.git.treatMissingCommitAsRecoverableError", "true");
+    myConfig.setFailFastOnMovedTips(false);
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                   .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    then(branch.fetches.getFetchCount()).as("the fetch of all refs when failing fast is disabled").isEqualTo(4);
+  }
+
+  public void tip_missed_by_fetch_of_all_refs_is_fetched_once_its_ref_points_to_it_again() throws Exception {
+    myConfig.setFetchAllRefsEnabled(true);
+    DeletedBranch branch = deletedBranch();
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                   .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    try (Git git = Git.open(branch.repoDir)) {
+      git.branchCreate().setName("feature").setStartPoint(branch.gone).call(); // the commit is pushed to the branch again
+    }
+    branch.fetches.resetFetchCounter();
+
+    ChangesCollectionResult result = branch.vcs.getCollectChangesPolicy()
+                                               .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT);
+
+    then(result.getCollectChangesResult()).extracting(ModificationData::getVersion).containsExactly(branch.gone.name());
+    then(branch.fetches.getFetchCount()).as("the selective fetch").isEqualTo(1);
+  }
+
+  public void tip_missed_by_fetch_of_all_refs_is_searched_in_all_refs_when_its_ref_points_to_it_again_but_the_selective_fetch_misses_it() throws Exception {
+    myConfig.setFetchAllRefsEnabled(true);
+    DeletedBranch branch = deletedBranch();
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                   .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    then(branch.fetches.getFetchCount()).isEqualTo(1);
+    try (Git git = Git.open(branch.repoDir)) {
+      git.branchCreate().setName("feature").setStartPoint(branch.gone).call(); // the commit is pushed to the branch again
+    }
+    branch.selectiveFetchesBringNothing.set(true);
+    branch.fetches.resetFetchCounter();
+
+    // the remote ref points to the commit, so the remembered miss is out of date: the next state would have the same commit, and failing would not end
+    ChangesCollectionResult result = branch.vcs.getCollectChangesPolicy()
+                                               .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT);
+
+    then(result.getCollectChangesResult()).extracting(ModificationData::getVersion).containsExactly(branch.gone.name());
+    then(branch.fetches.getFetchCount()).as("the selective fetch, which brought nothing, and the fetch of all refs").isEqualTo(2);
+  }
+
+  public void tag_missed_by_fetch_of_all_refs_is_searched_in_all_refs_when_it_points_to_it_again_but_the_selective_fetch_misses_it() throws Exception {
+    myConfig.setFetchAllRefsEnabled(true);
+    DeletedBranch branch = deletedBranch();
+    VcsRoot root = vcsRoot().withFetchUrl(branch.repoDir).withReportTags(true).build();
+    // the state was taken before the tag was deleted; a state has the commit of an annotated tag, not the tag object
+    RepositoryStateData toState = createVersionState("refs/heads/master", map("refs/heads/master", branch.master.name(), "refs/tags/v1", branch.gone.name()));
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy().collectChangesExtended(root, branch.fromState(), root, toState, CheckoutRules.DEFAULT));
+    then(branch.fetches.getFetchCount()).isEqualTo(1);
+    try (Git git = Git.open(branch.repoDir)) {
+      git.tag().setName("v1").setObjectId(branch.gone).setAnnotated(true).setMessage("v1").call(); // the tag is pushed again
+    }
+    branch.selectiveFetchesBringNothing.set(true);
+    branch.fetches.resetFetchCounter();
+
+    ChangesCollectionResult result = branch.vcs.getCollectChangesPolicy().collectChangesExtended(root, branch.fromState(), root, toState, CheckoutRules.DEFAULT);
+
+    then(result.getCollectChangesResult()).extracting(ModificationData::getVersion).containsExactly(branch.gone.name());
+    then(branch.fetches.getFetchCount()).as("the selective fetch, which brought nothing, and the fetch of all refs").isEqualTo(2);
+  }
+
+  public void tip_missed_by_fetch_of_all_refs_without_tags_is_fetched_again_with_tags() throws Exception {
+    myConfig.setFetchAllRefsEnabled(false); // a root which does not report tags then fetches all refs without the tags
+    DeletedBranch branch = deletedBranch();
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                   .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    then(branch.fetches.getFetchCount()).isEqualTo(1);
+
+    // a tag could contain the commit, the fetch without tags did not look there
+    VcsRoot reportingTags = vcsRoot().withFetchUrl(branch.repoDir).withReportTags(true).build();
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                   .collectChangesExtended(reportingTags, branch.fromState(), reportingTags, branch.toState(), CheckoutRules.DEFAULT));
+
+    then(branch.fetches.getFetchCount()).as("the fetch of all refs with the tags").isEqualTo(2);
+  }
+
+  public void tip_missed_by_fetch_of_all_refs_is_fetched_again_when_missing_tips_are_not_remembered() throws Exception {
+    myConfig.setFetchAllRefsEnabled(true);
+    setInternalProperty(PluginConfigImpl.MISSING_TIPS_CACHE_TTL, "0");
+    DeletedBranch branch = deletedBranch();
+
+    for (int i = 0; i < 2; i++) {
+      catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                     .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+    }
+
+    then(branch.fetches.getFetchCount()).as("a fetch of all refs for every call").isEqualTo(2);
+  }
+
+  public void tip_missed_by_fetch_of_all_refs_is_fetched_again_after_its_time_to_live() throws Exception {
+    myConfig.setFetchAllRefsEnabled(true);
+    setInternalProperty(PluginConfigImpl.MISSING_TIPS_CACHE_TTL, "200");
+    DeletedBranch branch = deletedBranch();
+    catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                   .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+
+    WaitForAssertions.doWaitForAssert(() -> {
+      branch.fetches.resetFetchCounter();
+      catchThrowable(() -> branch.vcs.getCollectChangesPolicy()
+                                     .collectChangesExtended(branch.root, branch.fromState(), branch.root, branch.toState(), CheckoutRules.DEFAULT));
+      then(branch.fetches.getFetchCount()).as("a fetch of all refs once the remembered miss has expired").isEqualTo(1);
+    });
+  }
+
+  /**
+   * Creates a repository, collects changes in its default branch, and then creates a branch and deletes it, as if it was deleted after a state with it was taken:
+   * the commit of the branch is in no ref, so neither the selective fetch, which has nothing to fetch for the deleted branch, nor the fetch of all refs finds it
+   */
+  @NotNull
+  private DeletedBranch deletedBranch() throws Exception {
+    myConfig.setFailFastOnMovedTips(true); // its default depends on the version of the TeamCity artifacts on the classpath
+    File repoDir = myTempFiles.createTempDir();
+    List<RevCommit> commits = createLinearHistory(repoDir, 2);
+    GitSupportBuilder builder = gitSupport().withPluginConfig(myConfig);
+    FetchCommand defaultFetchCommand = builder.getDefaultFetchCommand();
+    AtomicBoolean selectiveFetchesBringNothing = new AtomicBoolean();
+    FetchCommandCountDecorator fetches = new FetchCommandCountDecorator((db, fetchURI, settings) -> {
+      if (selectiveFetchesBringNothing.get() && settings.getFetchMode() == FetchSettings.FetchMode.FETCH_REF_SPECS) return;
+      defaultFetchCommand.fetch(db, fetchURI, settings);
+    });
+    GitVcsSupport vcs = builder.withFetchCommand(fetches).build();
+    mySupports.add(vcs);
+    VcsRoot root = vcsRoot().withFetchUrl(repoDir).build();
+    vcs.getCollectChangesPolicy().collectChanges(root, masterState(commits.get(0)), masterState(commits.get(1)), CheckoutRules.DEFAULT);
+
+    RevCommit gone;
+    try (Git git = Git.open(repoDir)) {
+      git.checkout().setCreateBranch(true).setName("feature").call();
+      FileUtil.writeFileAndReportErrors(new File(repoDir, "feature.txt"), "feature");
+      git.add().addFilepattern(".").call();
+      gone = git.commit().setMessage("feature").call();
+      git.checkout().setName("master").call();
+      git.branchDelete().setBranchNames("feature").setForce(true).call();
+    }
+    fetches.resetFetchCounter();
+    return new DeletedBranch(repoDir, vcs, root, fetches, selectiveFetchesBringNothing, commits.get(1), gone);
+  }
+
+  private static final class DeletedBranch {
+    private final File repoDir;
+    private final GitVcsSupport vcs;
+    private final VcsRoot root;
+    private final FetchCommandCountDecorator fetches;
+    /** when set, the selective fetches are counted but fetch nothing, e.g. as if they could not update the local refs */
+    private final AtomicBoolean selectiveFetchesBringNothing;
+    private final RevCommit master;
+    private final RevCommit gone;
+
+    private DeletedBranch(@NotNull File repoDir, @NotNull GitVcsSupport vcs, @NotNull VcsRoot root, @NotNull FetchCommandCountDecorator fetches,
+                          @NotNull AtomicBoolean selectiveFetchesBringNothing, @NotNull RevCommit master, @NotNull RevCommit gone) {
+      this.repoDir = repoDir;
+      this.vcs = vcs;
+      this.root = root;
+      this.fetches = fetches;
+      this.selectiveFetchesBringNothing = selectiveFetchesBringNothing;
+      this.master = master;
+      this.gone = gone;
+    }
+
+    @NotNull
+    RepositoryStateData fromState() {
+      return masterState(master);
+    }
+
+    /**
+     * @return the state taken before the branch was deleted
+     */
+    @NotNull
+    RepositoryStateData toState() {
+      return masterAndFeatureState(master, gone);
+    }
+  }
+
   public void fetch_command_reports_fetch_of_all_refs_after_revision_not_found_by_selective_fetch() throws Exception {
     File repoDir = myTempFiles.createTempDir();
     List<RevCommit> commits = createLinearHistory(repoDir, 2);

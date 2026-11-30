@@ -76,7 +76,8 @@ public class FetchContext {
 
   /**
    * Makes the fetch fail with the recoverable error at once, rather than after fetching all refs, when the refs of the tips missing after the selective fetch
-   * point to other commits in the remote repository, e.g. after a force push; only for a caller collecting changes up to a state, which takes a new state after the error
+   * point to other commits in the remote repository, e.g. after a force push, or a recent fetch of all refs did not find them, e.g. of a deleted ref;
+   * only for a caller collecting changes up to a state, which takes a new state after the error
    */
   @NotNull
   public FetchContext failingFastOnMovedTips() {
