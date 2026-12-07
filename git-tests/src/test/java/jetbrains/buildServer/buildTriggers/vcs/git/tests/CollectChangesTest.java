@@ -17,9 +17,12 @@ import jetbrains.buildServer.BaseTestCase;
 import jetbrains.buildServer.TestLogger;
 import jetbrains.buildServer.WaitForAssertions;
 import jetbrains.buildServer.buildTriggers.vcs.git.*;
+import jetbrains.buildServer.serverSide.BuildServerListener;
 import jetbrains.buildServer.serverSide.ServerPaths;
+import jetbrains.buildServer.serverSide.ServerResponsibility;
 import jetbrains.buildServer.serverSide.TeamCityProperties;
 import jetbrains.buildServer.ssh.VcsRootSshKeyManager;
+import jetbrains.buildServer.util.EventDispatcher;
 import jetbrains.buildServer.util.FileUtil;
 import jetbrains.buildServer.util.TestFor;
 import jetbrains.buildServer.util.ThreadUtil;
@@ -41,6 +44,7 @@ import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.URIish;
 import org.jetbrains.annotations.NotNull;
+import org.mockito.Mockito;
 import org.testng.SkipException;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -1374,6 +1378,20 @@ public class CollectChangesTest extends BaseRemoteRepositoryTest {
 
     then(result.getCollectChangesResult()).extracting(ModificationData::getVersion).containsExactly(branch.gone.name());
     then(branch.fetches.getFetchCount()).as("the selective fetch, which brought nothing, and the fetch of all refs").isEqualTo(2);
+  }
+
+  public void tip_missed_by_fetch_of_all_refs_is_not_fetched_again_when_updating_the_local_clone() throws Exception {
+    myConfig.setFetchAllRefsEnabled(true);
+    DeletedBranch branch = deletedBranch();
+    GitClonesUpdater updater = new GitClonesUpdater(EventDispatcher.create(RepositoryStateListener.class), EventDispatcher.create(BuildServerListener.class),
+                                                    Mockito.mock(ServerResponsibility.class), branch.vcs, branch.vcs.getRepositoryManager());
+
+    // another node took the state before the branch was deleted, and this node updates its clone to it
+    updater.updateLocalClone(branch.root, branch.toState());
+    then(branch.fetches.getFetchCount()).as("the fetch of all refs, the deleted branch has nothing to fetch selectively").isEqualTo(1);
+
+    updater.updateLocalClone(branch.root, branch.toState());
+    then(branch.fetches.getFetchCount()).as("no fetch of all refs again for the remembered miss").isEqualTo(1);
   }
 
   public void tip_missed_by_fetch_of_all_refs_without_tags_is_fetched_again_with_tags() throws Exception {

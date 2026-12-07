@@ -13,7 +13,8 @@ import org.jetbrains.annotations.NotNull;
 /**
  * The revisions of ref tips which a fetch of all refs into a local clone did not find: no ref of the remote repository contained them,
  * so fetching all refs again would not find them in the refs of a state either, whichever VCS root collects changes up to it, see {@link CommitLoaderImpl}.
- * They are remembered whoever fetched all refs, and consulted only for a caller which takes a new state after the error, see {@link FetchContext#failingFastOnMovedTips()}.
+ * They are remembered whoever fetched all refs, and consulted only for a caller which takes a new state after the error or needs no revisions of an out-of-date state,
+ * see {@link FetchContext#failingFastOnMovedTips()}.
  * <p>
  * A revision is remembered for {@link ServerPluginConfig#getMissingTipsCacheTtlMillis()} since the fetch which did not find it, and so is whether that fetch
  * fetched the tags: a fetch without the tags does not prove that a fetch with them, which a tag containing the revision could help, would not find it.

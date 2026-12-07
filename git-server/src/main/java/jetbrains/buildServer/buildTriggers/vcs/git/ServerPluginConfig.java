@@ -169,13 +169,15 @@ public interface ServerPluginConfig extends PluginConfig {
   boolean fetchAllRefsEnabled();
 
   /**
-   * @return true if collecting changes up to a state fails with the recoverable error at once when the refs of the revisions of the state missing after the selective fetch
-   * point to other commits in the remote repository, e.g. after a force push, rather than after fetching all refs
+   * @return true if collecting changes up to a state, or updating the local clone to it, fails with the recoverable error at once when the refs of the revisions
+   * of the state missing after the selective fetch point to other commits in the remote repository, e.g. after a force push, rather than after fetching all refs,
+   * see {@link FetchContext#failingFastOnMovedTips()}
    */
   boolean failFastOnMovedTips();
 
   /**
-   * @return how long a revision of a ref tip which a fetch of all refs did not find in the remote repository fails collecting changes up to a state at once,
+   * @return how long a revision of a ref tip which a fetch of all refs did not find in the remote repository fails collecting changes up to a state,
+   * or updating the local clone to it, at once,
    * rather than after fetching all refs again, see {@link #failFastOnMovedTips()}; 0 or less disables it
    */
   long getMissingTipsCacheTtlMillis();

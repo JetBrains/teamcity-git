@@ -6,7 +6,6 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.locks.ReentrantLock;
 import jetbrains.buildServer.log.Loggers;
@@ -83,34 +82,42 @@ public class GitClonesUpdater {
     for (VcsRoot root: vcsRoots) {
       RepositoryStateData state = myScheduledForUpdate.remove(root);
       if (state == null) continue;
+      updateLocalClone(root, state);
+    }
+  }
 
-      OperationContext context = myVcs.createContext(root, "updating local clone");
-      try {
-        IOGuard.allowNetworkAndCommandLine(() -> {
-          GitVcsRoot gitRoot = context.getGitRoot();
-          Disposable threadName = NamedThreadFactory.patchThreadName("Updating local clone directory: " + gitRoot.getRepositoryDir() + " (" + gitRoot.getRepositoryFetchURL().toString() + ")");
-          try {
-            myRepositoryManager.runWithDisabledRemove(gitRoot.getRepositoryDir(), () -> {
-              ReentrantLock writeLock = myRepositoryManager.getWriteLock(context.getRepository().getDirectory());
-              if (!writeLock.tryLock()) return; // do nothing because another process already took a write lock and it's not that important for us to perform this fetch
+  /**
+   * Fetches the revisions of the state another node took into the local clone. The update fails at once rather than fetching all refs when the state is
+   * out of date, see {@link FetchContext#failingFastOnMovedTips()}: nothing repeats it, the next state the clone is updated to comes with the next state change,
+   * and collecting changes up to an out-of-date state on this node fetches what it needs itself
+   */
+  public void updateLocalClone(@NotNull VcsRoot root, @NotNull RepositoryStateData state) {
+    OperationContext context = myVcs.createContext(root, "updating local clone");
+    try {
+      IOGuard.allowNetworkAndCommandLine(() -> {
+        GitVcsRoot gitRoot = context.getGitRoot();
+        Disposable threadName = NamedThreadFactory.patchThreadName("Updating local clone directory: " + gitRoot.getRepositoryDir() + " (" + gitRoot.getRepositoryFetchURL().toString() + ")");
+        try {
+          myRepositoryManager.runWithDisabledRemove(gitRoot.getRepositoryDir(), () -> {
+            ReentrantLock writeLock = myRepositoryManager.getWriteLock(context.getRepository().getDirectory());
+            if (!writeLock.tryLock()) return; // do nothing because another process already took a write lock and it's not that important for us to perform this fetch
 
-              try {
-                new FetchContext(context, myVcs).withToRevisions(state.getBranchRevisions()).fetchIfNoCommitsOrFail();
-              } catch (Exception e) {
-                throw context.wrapException(e);
-              } finally {
-                writeLock.unlock();
-              }
-            });
-          } finally {
-            threadName.dispose();
-          }
-        });
-      } catch (VcsException e) {
-        Loggers.VCS.warnAndDebugDetails("Could not update local clone for: " + LogUtil.describe(root), e);
-      } finally {
-        context.close();
-      }
+            try {
+              new FetchContext(context, myVcs).withToRevisions(state.getBranchRevisions()).failingFastOnMovedTips().fetchIfNoCommitsOrFail();
+            } catch (Exception e) {
+              throw context.wrapException(e);
+            } finally {
+              writeLock.unlock();
+            }
+          });
+        } finally {
+          threadName.dispose();
+        }
+      });
+    } catch (VcsException e) {
+      Loggers.VCS.warnAndDebugDetails("Could not update local clone for: " + LogUtil.describe(root), e);
+    } finally {
+      context.close();
     }
   }
 }
