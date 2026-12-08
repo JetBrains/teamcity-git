@@ -2,6 +2,15 @@
 
 package jetbrains.buildServer.buildTriggers.vcs.git.tests;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import jetbrains.buildServer.buildTriggers.vcs.git.RepositoryRevisionCache;
 import jetbrains.buildServer.buildTriggers.vcs.git.RevisionCacheType;
 import jetbrains.buildServer.buildTriggers.vcs.git.RevisionsCache;
@@ -12,13 +21,6 @@ import org.jetbrains.annotations.NotNull;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
-
-import java.io.File;
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.Semaphore;
-import java.util.function.BiConsumer;
 
 import static jetbrains.buildServer.buildTriggers.vcs.git.tests.PluginConfigBuilder.pluginConfig;
 import static jetbrains.buildServer.util.CollectionsUtil.setOf;
@@ -125,12 +127,62 @@ public class RevisionsCacheTest extends BaseRemoteRepositoryTest {
     repoCache.saveRevision("v2", true, repoCache.getResetCounter());
     repoCache.saveRevision("v3", false, repoCache.getResetCounter());
 
-    myCache.resetNegativeEntries(repo, setOf("v3", "v4"));
+    myCache.resetNegativeEntries(repo, setOf("v3", "v4")::contains);
 
     then(repoCache.hasRevision("v1")).isFalse();
     then(repoCache.hasRevision("v2")).isTrue();
     then(repoCache.hasRevision("v3")).isTrue();
     then(repoCache).isEqualTo(new RevisionsCache(myConfig).getRepositoryCache(repo, RevisionCacheType.COMMIT_CACHE));
+  }
+
+
+  public void lookups_of_negative_entries_do_not_block_cache_access() throws Exception {
+    File repo = repository("1");
+    RepositoryRevisionCache repoCache = myCache.getRepositoryCache(repo, RevisionCacheType.COMMIT_CACHE);
+    repoCache.saveRevision("v1", false, repoCache.getResetCounter());
+    repoCache.saveRevision("v2", true, repoCache.getResetCounter());
+
+    myCache.resetNegativeEntries(repo, revision -> {
+      // a concurrent mapFullPath reads and writes the cache while the fetch looks up cached misses
+      CompletableFuture<Boolean> mapFullPath = CompletableFuture.supplyAsync(() -> {
+        try {
+          repoCache.saveRevision("v3", false, repoCache.getResetCounter());
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
+        return repoCache.hasRevision("v2");
+      });
+      try {
+        then(mapFullPath.get(30, TimeUnit.SECONDS)).isTrue();
+      } catch (Exception e) {
+        throw new AssertionError("Cache access was blocked by the lookup of " + revision, e);
+      }
+      return true;
+    });
+
+    then(repoCache.hasRevision("v1")).isTrue();
+    then(repoCache.hasRevision("v2")).isTrue();
+    then(repoCache.hasRevision("v3")).isFalse();
+  }
+
+
+  public void reset_during_lookups_discards_their_results() throws Exception {
+    File repo = repository("1");
+    RepositoryRevisionCache repoCache = myCache.getRepositoryCache(repo, RevisionCacheType.COMMIT_CACHE);
+    repoCache.saveRevision("v1", false, repoCache.getResetCounter());
+
+    myCache.resetNegativeEntries(repo, revision -> {
+      // e.g. the clone is removed; a following mapFullPath caches a miss for the new clone
+      repoCache.reset();
+      try {
+        repoCache.saveRevision("v1", false, repoCache.getResetCounter());
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+      return true;
+    });
+
+    then(repoCache.hasRevision("v1")).isFalse();
   }
 
 
@@ -233,7 +285,7 @@ public class RevisionsCacheTest extends BaseRemoteRepositoryTest {
     myCache.resetNegativeEntries(repo);
     then(cacheFile).doesNotExist();
 
-    myCache.resetNegativeEntries(repo, setOf("v2"));
+    myCache.resetNegativeEntries(repo, setOf("v2")::contains);
     then(cacheFile).doesNotExist();
   }
 
@@ -277,14 +329,14 @@ public class RevisionsCacheTest extends BaseRemoteRepositoryTest {
       new Object[] {new ResetCacheConsumer("reset v1") {
         @Override
         protected void run(RevisionsCache cache, File repo) throws Exception {
-          cache.resetNegativeEntries(repo, setOf("v1"));
+          cache.resetNegativeEntries(repo, setOf("v1")::contains);
         }
       }},
 
       new Object[] {new ResetCacheConsumer("reset v2") {
         @Override
         protected void run(RevisionsCache cache, File repo) throws Exception {
-          cache.resetNegativeEntries(repo, setOf("v2"));
+          cache.resetNegativeEntries(repo, setOf("v2")::contains);
         }
       }}
     };

@@ -6,7 +6,10 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.util.Pair;
 import java.io.IOException;
 import java.net.URISyntaxException;
-import java.util.*;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import jetbrains.buildServer.parameters.ReferencesResolverUtil;
 import jetbrains.buildServer.serverSide.TeamCityProperties;
 import jetbrains.buildServer.serverSide.impl.personal.PersonalPatchUtil;
@@ -14,14 +17,9 @@ import jetbrains.buildServer.util.Disposable;
 import jetbrains.buildServer.util.NamedDaemonThreadFactory;
 import jetbrains.buildServer.vcs.VcsException;
 import jetbrains.buildServer.vcs.VcsRootEntry;
-import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
-import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.lib.ObjectReader;
 import org.eclipse.jgit.lib.Repository;
-import org.eclipse.jgit.revwalk.RevCommit;
-import org.eclipse.jgit.revwalk.RevObject;
-import org.eclipse.jgit.revwalk.RevSort;
-import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.transport.URIish;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -174,60 +172,58 @@ public class GitMapFullPath {
     return (branchSeparatorIndex > 0) ? url.substring(0, branchSeparatorIndex) : url;
   }
 
-  public void invalidateRevisionsCache(@NotNull Repository db, @NotNull Map<String, Ref> oldRefs, @NotNull Map<String, Ref> newRefs) {
+  public void invalidateRevisionsCache(@NotNull Repository db) {
     try {
       if (myConfig.ignoreFetchedCommits()) {
         myCache.resetNegativeEntries(db.getDirectory());
       } else {
-        Set<String> newCommits = getNewCommits(db, oldRefs, newRefs);
-        myCache.resetNegativeEntries(db.getDirectory(), newCommits);
+        // Fetch holds the repository write lock. Limit lookups to cached misses instead of walking the fetched history.
+        try (CachedMissLookup lookup = new CachedMissLookup(db)) {
+          myCache.resetNegativeEntries(db.getDirectory(), lookup::containsCommit);
+        }
       }
     } catch (IOException e) {
       LOG.warn("Error while resetting commits cache for repository " + db.getDirectory(), e);
     }
   }
 
-  private Set<String> getNewCommits(@NotNull Repository db, @NotNull Map<String, Ref> oldRefs, @NotNull Map<String, Ref> newRefs) throws IOException {
-    Set<ObjectId> updatedHeads = new HashSet<ObjectId>();
-    Set<ObjectId> uninteresting = new HashSet<ObjectId>();
-    for (Map.Entry<String, Ref> e : newRefs.entrySet()) {
-      String refName = e.getKey();
-      if (!refName.startsWith("refs/"))
-        continue;
-      Ref newRef = e.getValue();
-      Ref oldRef = oldRefs.get(refName);
-      if (oldRef == null || !oldRef.getObjectId().equals(newRef.getObjectId()))
-        updatedHeads.add(newRef.getObjectId());
-      if (oldRef != null)
-        uninteresting.add(oldRef.getObjectId());
+  /**
+   * Checks whether revisions cached as missing appeared in the clone after a fetch. Nearly all of them are still missing,
+   * for example hints of other repositories, so one shared reader first checks object presence, which does not throw
+   * on a miss, and only objects that exist are parsed to confirm they resolve to a commit. Results are reused across
+   * the hint and commit caches of the repository.
+   */
+  private final class CachedMissLookup implements AutoCloseable {
+    private final Repository myDb;
+    private final Map<String, Boolean> myResults = new HashMap<>();
+    private ObjectReader myReader;
+
+    private CachedMissLookup(@NotNull Repository db) {
+      myDb = db;
     }
 
-    if (updatedHeads.isEmpty()) {
-      // avoid expensive RevWalk.parseAny for uninteresting heads if there are no updated heads
-      return Collections.emptySet();
+    boolean containsCommit(@NotNull String revision) {
+      return myResults.computeIfAbsent(revision, this::lookup);
     }
 
-    RevWalk revWalk = new RevWalk(db);
-    try {
-      revWalk.sort(RevSort.TOPO);
-      for (ObjectId id : updatedHeads) {
-        RevObject obj = revWalk.parseAny(id);
-        if (obj.getType() == Constants.OBJ_COMMIT)
-          revWalk.markStart((RevCommit) obj);
+    private boolean lookup(@NotNull String revision) {
+      if (!ObjectId.isId(revision))
+        return false;
+      try {
+        if (myReader == null)
+          myReader = myDb.newObjectReader();
+        if (!myReader.has(ObjectId.fromString(revision)))
+          return false;
+      } catch (IOException e) {
+        LOG.debug("Error while checking presence of revision " + revision + " in repository " + myDb.getDirectory() + ", look up the commit", e);
       }
-      for (ObjectId id : uninteresting) {
-        RevObject obj = revWalk.parseAny(id);
-        if (obj.getType() == Constants.OBJ_COMMIT)
-          revWalk.markUninteresting((RevCommit) obj);
-      }
-      Set<String> newCommits = new HashSet<String>();
-      RevCommit newCommit;
-      while ((newCommit = revWalk.next()) != null) {
-        newCommits.add(newCommit.name());
-      }
-      return newCommits;
-    } finally {
-      revWalk.dispose();
+      return myCommitLoader.findCommit(myDb, revision) != null;
+    }
+
+    @Override
+    public void close() {
+      if (myReader != null)
+        myReader.close();
     }
   }
 

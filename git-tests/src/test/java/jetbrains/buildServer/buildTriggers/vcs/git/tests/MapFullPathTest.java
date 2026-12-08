@@ -2,6 +2,11 @@
 
 package jetbrains.buildServer.buildTriggers.vcs.git.tests;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.util.Collection;
+import java.util.List;
 import jetbrains.buildServer.TempFiles;
 import jetbrains.buildServer.buildTriggers.vcs.git.CommitLoader;
 import jetbrains.buildServer.buildTriggers.vcs.git.GitMapFullPath;
@@ -27,14 +32,6 @@ import org.jmock.Expectations;
 import org.jmock.Mockery;
 import org.jmock.lib.legacy.ClassImposteriser;
 import org.testng.annotations.*;
-
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.IOException;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.List;
 
 import static java.util.Arrays.asList;
 import static jetbrains.buildServer.buildTriggers.vcs.git.tests.GitSupportBuilder.gitSupport;
@@ -126,6 +123,7 @@ public class MapFullPathTest {
     myContext.checking(new Expectations() {{
       //ask for existing commit only once:
       one(commitLoader).findCommit(with(any(Repository.class)), with(existingCommit)); will(returnValue(commit));
+      // After fetch the cached miss is checked by object presence only, then reused by mapFullPath.
       one(commitLoader).findCommit(with(any(Repository.class)), with(nonExistingCommit)); will(returnValue(null));
     }});
 
@@ -140,7 +138,7 @@ public class MapFullPathTest {
     remoteRepositoryUpdated();
 
     RepositoryStateData state2 = myGit.getCurrentState(myRoot);
-    myGit.getCollectChangesPolicy().collectChanges(myRoot, state1, state2, CheckoutRules.DEFAULT);//this fetch should not cause new commit lookup
+    myGit.getCollectChangesPolicy().collectChanges(myRoot, state1, state2, CheckoutRules.DEFAULT);
     myGit.mapFullPath(myRootEntry, existingCommit + "||.");
     myGit.mapFullPath(myRootEntry, nonExistingCommit + "||.");
     myContext.assertIsSatisfied();

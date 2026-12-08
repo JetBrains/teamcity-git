@@ -118,13 +118,11 @@ public class CommitLoaderImpl implements CommitLoader {
                        @NotNull final FetchSettings settings) throws IOException, VcsException {
     if (settings.getRefSpecs().isEmpty()) return;
 
-    Map<String, Ref> oldRefs = new HashMap<>(db.getAllRefs());
     myGitRepoOperations.fetchCommand(fetchURI.toString()).fetch(db, fetchURI, settings);
     if (myPluginConfig.refreshObjectDatabaseAfterFetch()) {
       db.getObjectDatabase().refresh();
     }
-    Map<String, Ref> newRefs = new HashMap<>(db.getAllRefs());
-    myMapFullPath.invalidateRevisionsCache(db, oldRefs, newRefs);
+    myMapFullPath.invalidateRevisionsCache(db);
   }
 
 

@@ -2,18 +2,20 @@
 
 package jetbrains.buildServer.buildTriggers.vcs.git;
 
+import java.io.*;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import jetbrains.buildServer.util.FileUtil;
 import jetbrains.buildServer.util.RecentEntriesCache;
 import jetbrains.buildServer.util.StringPool;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
-import java.io.*;
-import java.util.HashSet;
-import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Revisions cache for single repository.
@@ -81,23 +83,43 @@ public final class RepositoryRevisionCache {
   }
 
 
-  void resetNegativeEntries(@NotNull Set<String> newCommits) throws IOException {
+  void resetNegativeEntries(@NotNull Predicate<String> containsRevision) throws IOException {
+    List<String> negativeRevisions = new ArrayList<>();
+    long resetCounter;
     synchronized (myCache) {
-      //we should increment reset counter even if newCommits were not cached,
+      //we should increment reset counter even if no negative entries are cached,
       //because concurrent map-full-path might be about to cache the commit
-      myResetCounter.incrementAndGet();
-
-      //instead of removing negative entries - turn them into positive, this saves 1 commit lookup
-      Set<String> forUpdate = new HashSet<>();
-      myCache.forEachEntry((commit, contains) -> {
-        if (newCommits.contains(commit) && Boolean.FALSE.equals(contains))
-          forUpdate.add(commit);
+      resetCounter = myResetCounter.incrementAndGet();
+      myCache.forEachEntry((revision, contains) -> {
+        if (Boolean.FALSE.equals(contains))
+          negativeRevisions.add(revision);
         return true;
       });
-      for (String commit : forUpdate) {
-        saveRevision(commit, true);
+    }
+
+    //lookups read the object database, run them without blocking concurrent hasRevision/saveRevision calls
+    List<String> foundRevisions = new ArrayList<>();
+    for (String revision : negativeRevisions) {
+      if (containsRevision.test(revision))
+        foundRevisions.add(revision);
+    }
+    if (foundRevisions.isEmpty())
+      return;
+
+    synchronized (myCache) {
+      //another reset during the lookups (e.g. the clone was removed) makes their results stale
+      if (myResetCounter.get() != resetCounter)
+        return;
+      //instead of removing negative entries - turn them into positive, this saves 1 commit lookup;
+      //skip entries evicted or changed during the lookups
+      boolean updated = false;
+      for (String revision : foundRevisions) {
+        if (Boolean.FALSE.equals(hasRevision(revision))) {
+          saveRevision(revision, true);
+          updated = true;
+        }
       }
-      if (!forUpdate.isEmpty())
+      if (updated)
         write();
     }
   }

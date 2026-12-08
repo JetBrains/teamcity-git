@@ -3,13 +3,12 @@
 package jetbrains.buildServer.buildTriggers.vcs.git;
 
 import com.intellij.openapi.diagnostic.Logger;
-import org.jetbrains.annotations.NotNull;
-
 import java.io.File;
 import java.io.IOException;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Predicate;
+import org.jetbrains.annotations.NotNull;
 
 /**
  * Revisions cache for whole server.
@@ -70,14 +69,14 @@ public final class RevisionsCache {
   }
 
 
-  public void resetNegativeEntries(@NotNull File repositoryDir, @NotNull Set<String> newCommits) throws IOException {
+  public void resetNegativeEntries(@NotNull File repositoryDir, @NotNull Predicate<String> containsRevision) throws IOException {
     for (RevisionCacheType type : RevisionCacheType.values()) {
       String repositoryId = getRepositoryId(repositoryDir, type);
       RepositoryRevisionCache repositoryCache = myCache.get(repositoryId);
       if (repositoryCache != null) {
         if (LOG.isDebugEnabled())
-          LOG.debug("Invalidate cache for repository " + repositoryDir + ", new commits " + newCommits);
-        repositoryCache.resetNegativeEntries(newCommits);
+          LOG.debug("Invalidate cache for repository " + repositoryDir);
+        repositoryCache.resetNegativeEntries(containsRevision);
       }
     }
   }
