@@ -7,7 +7,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.locks.ReentrantLock;
 import jetbrains.buildServer.log.Loggers;
 import jetbrains.buildServer.serverSide.*;
 import jetbrains.buildServer.util.Disposable;
@@ -99,15 +98,15 @@ public class GitClonesUpdater {
         Disposable threadName = NamedThreadFactory.patchThreadName("Updating local clone directory: " + gitRoot.getRepositoryDir() + " (" + gitRoot.getRepositoryFetchURL().toString() + ")");
         try {
           myRepositoryManager.runWithDisabledRemove(gitRoot.getRepositoryDir(), () -> {
-            ReentrantLock writeLock = myRepositoryManager.getWriteLock(context.getRepository().getDirectory());
-            if (!writeLock.tryLock()) return; // do nothing because another process already took a write lock and it's not that important for us to perform this fetch
-
             try {
-              new FetchContext(context, myVcs).withToRevisions(state.getBranchRevisions()).failingFastOnMovedTips().fetchIfNoCommitsOrFail();
+              // the clone is checked without its write lock, and the lock is taken only to fetch; a timed attempt keeps the fair order of the lock,
+              // so the update never goes ahead of the operations waiting for it, unlike tryLock() without a timeout
+              new FetchContext(context, myVcs).withToRevisions(state.getBranchRevisions()).failingFastOnMovedTips()
+                                              .fetchIfNoCommitsOrFail(context.getPluginConfig().getLocalCloneUpdateWriteLockTimeoutMillis());
+            } catch (VcsOperationRejectedException e) {
+              // another operation fetches into the clone or waits for it; updating the clone now is not that important
             } catch (Exception e) {
               throw context.wrapException(e);
-            } finally {
-              writeLock.unlock();
             }
           });
         } finally {

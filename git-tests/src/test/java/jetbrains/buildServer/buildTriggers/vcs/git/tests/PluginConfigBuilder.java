@@ -442,6 +442,11 @@ public class PluginConfigBuilder {
       }
 
       @Override
+      public long getLocalCloneUpdateWriteLockTimeoutMillis() {
+        return myDelegate.getLocalCloneUpdateWriteLockTimeoutMillis();
+      }
+
+      @Override
       public int getMissingTipsCacheSize() {
         return myDelegate.getMissingTipsCacheSize();
       }

@@ -187,6 +187,12 @@ public interface ServerPluginConfig extends PluginConfig {
    */
   int getMissingTipsCacheSize();
 
+  /**
+   * @return how long updating the local clone to a state another node took waits for the write lock of the clone, at least 1 ms;
+   * the update is skipped when another operation holds the lock or waits for it longer, see {@code GitClonesUpdater}
+   */
+  long getLocalCloneUpdateWriteLockTimeoutMillis();
+
   long repositoryWriteLockTimeout();
 
   boolean refreshObjectDatabaseAfterFetch();

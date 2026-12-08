@@ -78,6 +78,21 @@ public class ServerPluginConfigTest extends BaseSimpleGitTestCase {
   }
 
 
+  public void local_clone_update_waits_for_the_write_lock_at_least_a_millisecond() {
+    PluginConfigImpl config = new PluginConfigImpl(myServerPaths);
+    then(config.getLocalCloneUpdateWriteLockTimeoutMillis()).as("the default").isEqualTo(1);
+
+    setInternalProperty(PluginConfigImpl.LOCAL_CLONE_UPDATE_WRITE_LOCK_TIMEOUT + ".seconds", "5");
+    then(config.getLocalCloneUpdateWriteLockTimeoutMillis()).as("the unit comes from the key suffix").isEqualTo(5000);
+
+    // waiting as long as it takes is not an option for an update nobody waits for
+    setInternalProperty(PluginConfigImpl.LOCAL_CLONE_UPDATE_WRITE_LOCK_TIMEOUT, "0");
+    then(config.getLocalCloneUpdateWriteLockTimeoutMillis()).isEqualTo(1);
+    setInternalProperty(PluginConfigImpl.LOCAL_CLONE_UPDATE_WRITE_LOCK_TIMEOUT, "-1");
+    then(config.getLocalCloneUpdateWriteLockTimeoutMillis()).isEqualTo(1);
+  }
+
+
   public void patch_process_classpath_has_the_libraries_of_the_classes_it_creates() {
     List<String> patchClasspath = asList(new PluginConfigImpl(myServerPaths).getPatchClasspath().split(File.pathSeparator));
 

@@ -109,6 +109,8 @@ public class PluginConfigImpl implements ServerPluginConfig {
   private static final long MISSING_TIPS_CACHE_TTL_DEFAULT_MILLIS = TimeUnit.MINUTES.toMillis(5);
   public static final String MISSING_TIPS_CACHE_SIZE = "teamcity.git.fetch.missingTipsCacheSize";
   private static final int MISSING_TIPS_CACHE_SIZE_DEFAULT = 10_000;
+  public static final String LOCAL_CLONE_UPDATE_WRITE_LOCK_TIMEOUT = "teamcity.git.localClones.writeLockTimeout";
+  private static final long LOCAL_CLONE_UPDATE_WRITE_LOCK_TIMEOUT_DEFAULT_MILLIS = 1;
   public static final String FETCH_REMOTE_BRANCHES_THRESHOLD = "teamcity.server.git.fetchRemoteBranchesThreshold";
   public static final int FETCH_REMOTE_BRANCHES_THRESHOLD_DEFAULT = 200;
   public static final String REF_TIP_REACHABILITY_CHECK_MAX_COMMITS = "teamcity.server.git.refTipReachabilityCheckMaxCommits";
@@ -727,6 +729,12 @@ public class PluginConfigImpl implements ServerPluginConfig {
   @Override
   public boolean fetchAllRefsEnabled() {
     return TeamCityProperties.getBooleanOrTrue("teamcity.git.fetch.all.refs.enabled");
+  }
+
+  @Override
+  public long getLocalCloneUpdateWriteLockTimeoutMillis() {
+    // 0 or less would make the update wait for the lock as long as it takes
+    return Math.max(1, TeamCityProperties.getIntervalMilliseconds(LOCAL_CLONE_UPDATE_WRITE_LOCK_TIMEOUT, LOCAL_CLONE_UPDATE_WRITE_LOCK_TIMEOUT_DEFAULT_MILLIS));
   }
 
   @Override

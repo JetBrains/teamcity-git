@@ -1394,6 +1394,88 @@ public class CollectChangesTest extends BaseRemoteRepositoryTest {
     then(branch.fetches.getFetchCount()).as("no fetch of all refs again for the remembered miss").isEqualTo(1);
   }
 
+  public void local_clone_update_does_not_wait_for_the_write_lock_of_the_clone() throws Exception {
+    DeletedBranch branch = deletedBranch();
+    RevCommit newCommit = commitToMaster(branch);
+    GitClonesUpdater updater = clonesUpdater(branch);
+    CountDownLatch release = new CountDownLatch(1);
+    Thread holder = holdWriteLock(branch, release, TimeUnit.MINUTES.toMillis(1)); // another operation fetches into the clone meanwhile
+    try {
+      CompletableFuture.runAsync(() -> updater.updateLocalClone(branch.root, masterState(newCommit))).get(10, TimeUnit.SECONDS);
+      then(branch.fetches.getFetchCount()).as("no fetch while another operation holds the write lock").isZero();
+    } finally {
+      release.countDown();
+      holder.join();
+    }
+
+    updater.updateLocalClone(branch.root, masterState(newCommit));
+    then(branch.fetches.getFetchCount()).as("the fetch once the write lock is free").isEqualTo(1);
+  }
+
+  public void local_clone_update_waits_for_the_write_lock_as_long_as_configured_when_it_updates() throws Exception {
+    DeletedBranch branch = deletedBranch();
+    RevCommit newCommit = commitToMaster(branch);
+    GitClonesUpdater updater = clonesUpdater(branch);
+    // the timeout is read for every update, so a change of the internal property applies to the updater which is already running
+    setInternalProperty(PluginConfigImpl.LOCAL_CLONE_UPDATE_WRITE_LOCK_TIMEOUT + ".seconds", "10");
+    // another operation holds the write lock for a second, much longer than the default timeout of the update
+    Thread holder = holdWriteLock(branch, new CountDownLatch(1), TimeUnit.SECONDS.toMillis(1));
+    try {
+      CompletableFuture.runAsync(() -> updater.updateLocalClone(branch.root, masterState(newCommit))).get(10, TimeUnit.SECONDS);
+    } finally {
+      holder.join();
+    }
+
+    then(branch.fetches.getFetchCount()).as("the fetch once the other operation released the write lock").isEqualTo(1);
+  }
+
+  @NotNull
+  private static RevCommit commitToMaster(@NotNull DeletedBranch branch) throws Exception {
+    try (Git git = Git.open(branch.repoDir)) {
+      FileUtil.writeFileAndReportErrors(new File(branch.repoDir, "new.txt"), "new");
+      git.add().addFilepattern(".").call();
+      return git.commit().setMessage("new").call();
+    }
+  }
+
+  @NotNull
+  private static GitClonesUpdater clonesUpdater(@NotNull DeletedBranch branch) {
+    return new GitClonesUpdater(EventDispatcher.create(RepositoryStateListener.class), EventDispatcher.create(BuildServerListener.class),
+                                Mockito.mock(ServerResponsibility.class), branch.vcs, branch.vcs.getRepositoryManager());
+  }
+
+  @NotNull
+  private static ReentrantLock writeLockOf(@NotNull DeletedBranch branch) throws Exception {
+    OperationContext context = branch.vcs.createContext(branch.root, "test");
+    try {
+      return branch.vcs.getRepositoryManager().getWriteLock(context.getRepository().getDirectory());
+    } finally {
+      context.close();
+    }
+  }
+
+  /**
+   * @return a started thread which holds the write lock of the clone until the latch is released, but not longer than the specified time
+   */
+  @NotNull
+  private static Thread holdWriteLock(@NotNull DeletedBranch branch, @NotNull CountDownLatch release, long holdMillis) throws Exception {
+    ReentrantLock writeLock = writeLockOf(branch);
+    CountDownLatch locked = new CountDownLatch(1);
+    Thread holder = new Thread(() -> {
+      writeLock.lock();
+      try {
+        locked.countDown();
+        release.await(holdMillis, TimeUnit.MILLISECONDS);
+      } catch (InterruptedException ignored) {
+      } finally {
+        writeLock.unlock();
+      }
+    });
+    holder.start();
+    then(locked.await(10, TimeUnit.SECONDS)).as("the other operation holds the write lock").isTrue();
+    return holder;
+  }
+
   public void tip_missed_by_fetch_of_all_refs_without_tags_is_fetched_again_with_tags() throws Exception {
     myConfig.setFetchAllRefsEnabled(false); // a root which does not report tags then fetches all refs without the tags
     DeletedBranch branch = deletedBranch();
